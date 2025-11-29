@@ -31,28 +31,107 @@ def sort_by_plz_add_geometry(dfr, dfg, pdict):
 @ht.timer
 def preprop_lstat(dfr, dfg, pdict):
     """Preprocessing dataframe from Ladesaeulenregister.csv"""
-    dframe                  = dfr.copy()
-    df_geo                  = dfg.copy()
-    
-    dframe2               	= dframe.loc[:,['Postleitzahl', 'Bundesland', 'Breitengrad', 'Längengrad', 'Nennleistung Ladeeinrichtung [kW]']]
-    dframe2.rename(columns  = {"Nennleistung Ladeeinrichtung [kW]":"KW", "Postleitzahl": "PLZ"}, inplace = True)
+    dframe = dfr.copy()
+    df_geo = dfg.copy()
 
-    # Convert to string
-    dframe2['Breitengrad']  = dframe2['Breitengrad'].astype(str)
-    dframe2['Längengrad']   = dframe2['Längengrad'].astype(str)
+    # ------------------------------------------------------------------
+    # 1) Fix header: if 'Postleitzahl' is NOT a column name, then the
+    #    first rows are metadata and the real header is in a later row.
+    #    We search for the row that contains 'Postleitzahl' and use it
+    #    as header.
+    # ------------------------------------------------------------------
+    if "Postleitzahl" not in dframe.columns:
+        # find the first row where ANY cell contains 'Postleitzahl'
+        mask = dframe.apply(
+            lambda row: row.astype(str).str.contains("Postleitzahl").any(),
+            axis=1
+        )
+        if mask.any():
+            header_idx = mask[mask].index[0]
+            # use this row as header
+            new_header = dframe.loc[header_idx]
+            dframe = dframe.loc[header_idx + 1:].reset_index(drop=True)
+            dframe.columns = new_header
+        else:
+            raise KeyError(
+                "Konnte keine Zeile mit 'Postleitzahl' im Ladesaeulenregister finden. "
+                f"Aktuelle Spalten: {list(dframe.columns)}"
+            )
 
-    # Now replace the commas with periods
-    dframe2['Breitengrad']  = dframe2['Breitengrad'].str.replace(',', '.')
-    dframe2['Längengrad']   = dframe2['Längengrad'].str.replace(',', '.')
+    # After the header fix, we should now have the official columns,
+    # including 'Postleitzahl', 'Bundesland', 'Breitengrad', and either
+    # 'Längengrad' or 'Langengrad'.
 
-    dframe3                 = dframe2[(dframe2["Bundesland"] == 'Berlin') & 
-                                            (dframe2["PLZ"] > 10115) &  
-                                            (dframe2["PLZ"] < 14200)]
-    
+    # ------------------------------------------------------------------
+    # 2) Handle both 'Längengrad' (old code) and 'Langengrad' (actual CSV)
+    # ------------------------------------------------------------------
+    if "Längengrad" in dframe.columns:
+        lon_col = "Längengrad"
+    elif "Langengrad" in dframe.columns:
+        lon_col = "Langengrad"
+    else:
+        raise KeyError(
+            "Weder 'Längengrad' noch 'Langengrad' in den Spalten gefunden. "
+            f"Spalten: {list(dframe.columns)}"
+        )
+
+    # Subset the relevant columns
+    dframe2 = dframe.loc[
+              :,
+              [
+                  "Postleitzahl",
+                  "Bundesland",
+                  "Breitengrad",
+                  lon_col,
+                  "Nennleistung Ladeeinrichtung [kW]",
+              ],
+              ].copy()
+
+    # Standardise column names
+    dframe2.rename(
+        columns={
+            "Postleitzahl": "PLZ",
+            "Nennleistung Ladeeinrichtung [kW]": "KW",
+            lon_col: "Längengrad",
+        },
+        inplace=True,
+    )
+
+    # ------------------------------------------------------------------
+    # 3) Convert coordinates and PLZ to numeric
+    # ------------------------------------------------------------------
+    dframe2["Breitengrad"] = (
+        dframe2["Breitengrad"].astype(str).str.replace(",", ".", regex=False)
+    )
+    dframe2["Längengrad"] = (
+        dframe2["Längengrad"].astype(str).str.replace(",", ".", regex=False)
+    )
+
+    # PLZ might still be string -> convert to numeric, invalids become NaN
+    dframe2["PLZ"] = pd.to_numeric(dframe2["PLZ"], errors="coerce")
+
+    # Drop rows where PLZ could not be parsed to a number
+    dframe2 = dframe2.dropna(subset=["PLZ"])
+
+    # Ensure PLZ is integer
+    dframe2["PLZ"] = dframe2["PLZ"].astype(int)
+
+    # ------------------------------------------------------------------
+    # 4) Filter for Berlin and sensible PLZ range
+    # ------------------------------------------------------------------
+    dframe3 = dframe2[
+        (dframe2["Bundesland"] == "Berlin")
+        & (dframe2["PLZ"] > 10115)
+        & (dframe2["PLZ"] < 14200)
+        ]
+
+    # ------------------------------------------------------------------
+    # 5) Add geometry & sort by PLZ
+    # ------------------------------------------------------------------
     ret = sort_by_plz_add_geometry(dframe3, df_geo, pdict)
-    
+
     return ret
-    
+
 
 # -----------------------------------------------------------------------------
 @ht.timer
